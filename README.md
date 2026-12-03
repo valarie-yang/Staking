@@ -2,13 +2,13 @@
 
 A single-campaign ERC-20 staking protocol with time-locked principal, tier-weighted rewards, and a pre-funded annual reward budget.
 
-**Status:** Protocol specification; contract implementation and verification are pending.
+**Status:** V1 protocol specification, revised 2026-12-03; contract implementation and verification are pending.
 
 **Engineering portfolio focus:** Solidity contract interfaces, ERC-20 custody, time-dependent accounting, reward-index precision, state transitions and acceptance invariants. No contract build, test execution or deployment result is claimed. Start with the reward model, interface, and testing requirements below.
 
 ## Overview
 
-Participants deposit STK during a seven-day enrollment window and select a fixed lock tier. All positions begin accruing RWD at the same reward start timestamp. Rewards are distributed proportionally to active stake weight over time; users may claim independently of withdrawing principal.
+Participants deposit STK during a seven-day enrollment window and select a fixed lock tier. All positions begin accruing RWD at the same reward start timestamp. Rewards are distributed proportionally to active stake weight over time; users may claim rewards independently of withdrawing principal. Once their selected lock matures, users may withdraw all principal even before the campaign ends; earned but unclaimed rewards remain claimable, and no further rewards accrue after withdrawal.
 
 The protocol separates principal custody from reward funding. Each pool runs one immutable campaign, with no renewal or additional funding.
 
@@ -63,17 +63,17 @@ flowchart LR
 
 Funding at timestamp T schedules enrollment for T + 1 hour. The enrollment window lasts seven days, ending exactly at rewardStart. The reward window ends at rewardStart + 365 days. All lock maturities are calculated from rewardStart.
 
-Relative to enrollment opening, reward accrual starts on day 7 and the four tiers unlock on days 37, 97, 187 and 372. Deposits are already in custody but earn no rewards and cannot be withdrawn during enrollment period. Total custody before maturity may therefore exceed the selected lock duration by up to seven days.
+Relative to enrollment opening, reward accrual starts on day 7 and the four tiers unlock on days 37, 97, 187 and 372. Deposits are already in custody during enrollment but earn no rewards and cannot be withdrawn. Total custody before maturity may therefore exceed the selected lock duration by up to seven days.
 
-The pause flag is independent of campaign status. It blocks new stakes only.
+The pause flag is independent of campaign status. It blocks new stakes only and retains its last value after rewardStart. Time windows use fixed seconds, not calendar years.
 
 ## Functional Requirements
 
 ### 1. Initialization and Funding
 
-- Configure distinct, nonzero STK and RWD addresses and a fixed nonzero administrator.
+- Configure distinct, nonzero contract addresses for STK and RWD and a fixed nonzero administrator. Validate token code, readable metadata, 18 decimals and the specified fixed initial supply (10²⁴ smallest units each); deploy only known fixed-supply exact-transfer test tokens.
 - Only the administrator may call `start(budgetWei)`, once per pool.
-- The budget must be positive, at most 1,000,000 RWD, and divisible by 31,536,000 in smallest units.
+- The budget must be positive, at most 1,000,000 RWD, and divisible by 31,536,000 in smallest units. The minimum valid budget is 31,536,000 wei RWD; the maximum is floor(10²⁴ / 31,536,000) × 31,536,000 = 999,999,999,999,999,984,096,000 wei. The nominal 1,000,000 RWD cap itself is not divisible and is invalid. A failed start leaves the campaign unfunded and may be retried.
 - Verify that the RWD received equals the requested budget. Pre-existing token balances are not funding.
 - Persist the funded budget, timestamps and emission rate. No subsequent modification is permitted.
 
@@ -83,7 +83,7 @@ The pause flag is independent of campaign status. It blocks new stakes only.
 - Enforce the minimum amount and the four valid tier IDs.
 - Each address may successfully stake only once, including after withdrawal.
 - Register the actual principal received, selected multiplier, active weight and maturity.
-- Verify exact receipt of STK. No top-ups or partial withdrawals.
+- Verify exact receipt of STK. No top-ups, partial withdrawals, or early withdrawals (withdrawals before lock maturity).
 
 ### 3. Rewards and Claims
 
@@ -95,18 +95,32 @@ The pause flag is independent of campaign status. It blocks new stakes only.
 
 ### 4. Withdrawal
 
-- Require an existing position and a timestamp at or after its maturity.
+- Require an existing position and a timestamp at or after its lock maturity, regardless of whether the reward campaign has ended. Before maturity, revert with StillLocked().
 - Settle the user's earned rewards and remove their principal and active weight.
-- Return the full STK principal; preserve unpaid rewards for separate claims.
+- Return the full STK principal; settle rewards through the earlier of withdrawal time and rewardEnd, preserve unpaid earned rewards for separate claims, and stop accruing new rewards for the withdrawn position. No earned rewards are forfeited.
 - Preserve the historical tier, maturity and permanent participation marker.
-- An expired position retains its original weight until withdrawal or rewardEnd.
+- An expired position retains its original recorded weight until withdrawal. At rewardEnd emissions stop; principal and recorded weights stay intact until withdrawal. Withdrawals do not claim rewards automatically or call RWD; claims do not call STK. A failure transferring one asset must not prevent an otherwise valid operation involving only the other.
 
 ### 5. Administration
 
-- Only the fixed administrator may pause or resume enrollment after funding and before rewardStart.
+- The administrator participates under the same rules as other users; both EOAs and contracts may stake. Only the fixed administrator may pause or resume enrollment after funding and before rewardStart.
 - Repeated pause or resume in the wrong state must revert.
 - Pause must not prevent claims or mature withdrawals.
 - No administrator-controlled asset withdrawal, upgrade, ownership transfer, campaign renewal or parameter update.
+
+### Withdrawal and Reward Entitlement
+
+For a 90-day position, the following times are measured from rewardStart:
+
+| Withdrawal time | Principal | Reward entitlement |
+|---|---|---|
+| Day 60 | Reverts: lock has not matured | Earned rewards remain independently claimable |
+| Day 90 | Full STK returned | Earned rewards through withdrawal remain claimable |
+| Day 180 (if still staked) | Full STK returned | Includes eligible rewards earned after lock maturity |
+| Day 365 or later | Full STK returned | Accrual capped at rewardEnd; unpaid earned rewards remain claimable |
+| After withdrawal | Principal and recorded weight are zero | No new accrual; previously earned unpaid rewards remain claimable |
+
+If all users select the 30-day tier and withdraw at maturity, the pool stops allocating new rewards for the remaining 335 days because totalWeight is zero. At the example rate, the first 30 days have a theoretical emission of 5,184 RWD (subject to rounding); the remaining 57,888 RWD is unallocated. Outstanding earned rewards remain reserved for their owners and can be claimed independently after withdrawal.
 
 ## Reward Model
 
@@ -119,7 +133,9 @@ intervalEmission = effectiveSeconds × rewardRate
 userIntervalReward = intervalEmission × userWeight / totalWeight
 ```
 
-Maintain a global cumulative reward index and individual settlement checkpoints. Use consistent downward rounding and full-precision arithmetic. Settle existing entitlements before changing active weights. A zero-weight interval does not accumulate distributable rewards. Accounting operations must not iterate over participants.
+Maintain a global cumulative reward index and individual settlement checkpoints. Initialize the last update time to rewardStart; before funding, earned returns zero. Clamp effective time to [rewardStart, rewardEnd]. Use consistent downward rounding and full-precision arithmetic. Settle existing entitlements before changing active weights. A zero-weight interval does not accumulate distributable rewards. Accounting operations must not iterate over participants.
+
+For precision P = 10³⁶, the index increment is floor(intervalEmission × P / totalWeight). A position is settled using floor(weight × indexDelta / P). Both stages round down; fractional remainders are not carried forward. Tiny rewards may round to zero. A failed claim must not change the index or timestamp. The exact-result criterion applies only where every relevant division is exact, not merely where the ideal allocation is an integer. Claim frequency may affect rounding within the specified bound.
 
 ### Worked Example
 
@@ -168,7 +184,7 @@ interface IStakingRewards {
 
 Constructor: `StakingRewards(address stk, address rwd, address admin)`.
 
-Amounts are denominated in smallest token units; weights exposed by getters and events use the internal weight representation. Unregistered positions return zero values. Historical maturity and multiplier remain readable after withdrawal.
+Amounts are denominated in smallest token units; weights exposed by getters and events use the internal weight representation. Unregistered positions return zero values. All campaign timestamps, funding, rates and accounting values start at zero; paused and hasStaked start false. Read-only queries do not mutate state. Historical maturity and multiplier remain readable after withdrawal.
 
 ## Required Events
 
@@ -196,7 +212,7 @@ event Unpaused(address indexed admin);
 | pause | Unauthorized(), NotFunded(), EnrollmentClosed(), AlreadyPaused() |
 | unpause | Unauthorized(), NotFunded(), EnrollmentClosed(), NotPaused() |
 
-Token transfer failures propagate through the token/SafeERC20. Failed operations leave balances and accounting unchanged.
+Token transfer failures propagate through the token/SafeERC20. Failed operations leave balances, events and accounting unchanged. All six state-changing entry points share a reentrancy guard; guard failures precede business validation. Unauthorized administration and duplicate participation take precedence as listed; withdrawals and claims pay only the caller.
 
 ## Implementation Constraints
 
@@ -228,7 +244,17 @@ totalPaid + sum(earned(user)) <= fundedBudget
 RWD balance held by pool >= fundedBudget - totalPaid
 ```
 
-Exact-reward scenarios must match hand-calculated results. Non-exact cases must satisfy the bounded rounding tolerance defined in the detailed specification, rather than testing only that rewards do not exceed the budget.
+Exact-index and exact-settlement scenarios must match hand-calculated results. For non-exact cases, compare paid plus pending rewards with an independent rational reference, allowing only the documented K+M wei aggregate loss bound (K nonzero-weight index intervals, M user settlements including final previews). Per-user loss is bounded by K+M_i wei. No overpayment is allowed.
+
+### Boundary Cases
+
+- Verify minimum and maximum divisible budgets and adjacent invalid values; minimum stake minus/at/plus one wei.
+- Check all five lifecycle states against every operation, including compound-error priority and pauses that persist beyond enrollment.
+- No participants (including enrollment paused throughout), all users withdrawing after their respective lock maturities but before rewardEnd, and unwithdrawn principal at rewardEnd. For the all-30-day case, verify full principal return, totalPrincipal and totalWeight become zero, totalPaid is unchanged by withdrawal, earned is preserved and frozen until claimed, and subsequent claims pay that exact stored entitlement. Unallocated budget remains in the pool.
+- At rewardStart−1, rewardStart, rewardStart+1 and rewardEnd−1, rewardEnd, rewardEnd+1, verify time and reward behavior.
+- Check claim/withdraw and two mature withdrawals in either order at the same timestamp using an exact scenario; pause/stake ordering, independent asset failure, and no reward for unregistered users. Verify sole 365-day participant over the full window within the rounding bound.
+- Compare rounding for different settlement frequencies and minimum emissions; check maximum supply/weight, invalid token configurations and direct token transfers.
+- Full expected-result matrix and detailed numeric acceptance criteria: [protocol specification](staking产品设计.md#61-终审补充关键边界矩阵).
 
 ## Planned Repository Structure
 
@@ -237,7 +263,8 @@ Staking/
 ├── README.md
 ├── staking产品设计.md
 ├── src/
-│   └── StakingRewards.sol
+│   ├── StakingRewards.sol
+│   └── FixedSupplyToken.sol
 ├── test/
 │   └── StakingRewards.t.sol
 └── foundry.toml
@@ -254,9 +281,9 @@ forge test --gas-report
 
 ## Risks and Design Boundaries
 
-The V1 model assumes ordinary, non-rebasing ERC-20 tokens with exact transfers. It deliberately retains expired position weights until withdrawal. A 30-day position can remain eligible for another 335 days after maturity, so the relative multiplier is the only additional incentive for a longer lock.
+The V1 model assumes ordinary, fixed-supply ERC-20 tokens with exact transfers and no blacklist, pause, transfer fees or external transfer callbacks. Constructor metadata checks do not certify arbitrary tokens. It deliberately retains expired position weights until withdrawal. A 30-day position can remain eligible for another 335 days after maturity, so the relative multiplier is the only additional incentive for a longer lock.
 
-There is no recovery function for direct token transfers or unused rewards; these amounts can remain permanently in the contract. The fixed administrator controls enrollment availability and is trusted to schedule and operate the campaign responsibly. The design is not yet audited or production deployed.
+There is no campaign cancellation, renewal, supplementary funding or recovery function for direct token transfers or unused rewards; these amounts can remain permanently in the contract. The fixed administrator controls enrollment availability and is trusted to schedule and operate the campaign responsibly. The administrator may be an EOA or multisig address. Loss of admin access can prevent resumption of enrollment but cannot prevent otherwise valid withdrawals or claims. The design is not yet audited or production deployed.
 
 ## References
 
