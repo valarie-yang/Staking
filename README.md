@@ -2,7 +2,7 @@
 
 A single-campaign ERC-20 staking protocol with time-locked principal, tier-weighted rewards, and a pre-funded annual reward budget.
 
-**Status:** V1 protocol specification, revised 2026-12-03; contract implementation and verification are pending.
+**Status:** V1.1 protocol specification, revised 2026-12-03; contract implementation and verification are pending.
 
 **Engineering portfolio focus:** Solidity contract interfaces, ERC-20 custody, time-dependent accounting, reward-index precision, state transitions and acceptance invariants. No contract build, test execution or deployment result is claimed. Start with the reward model, interface, and testing requirements below.
 
