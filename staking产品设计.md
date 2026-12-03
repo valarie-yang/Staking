@@ -1,6 +1,6 @@
-# Fixed-Term Staking Rewards｜协议设计 V1
+# Fixed-Term Staking Rewards｜协议设计V1.1
 
-2026-12-03 · V1 设计终审修订稿。
+2026-12-03 · V1.1
 
 ## 1. 产品定位与固定参数
 
