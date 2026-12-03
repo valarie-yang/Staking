@@ -63,7 +63,7 @@ flowchart LR
 
 Funding at timestamp T schedules enrollment for T + 1 hour. The enrollment window lasts seven days, ending exactly at rewardStart. The reward window ends at rewardStart + 365 days. All lock maturities are calculated from rewardStart.
 
-Relative to enrollment opening, reward accrual starts on day 7 and the four tiers unlock on days 37, 97, 187 and 372. Deposits are already in custody during enrollment but earn no rewards and cannot be withdrawn. Total custody before maturity may therefore exceed the selected lock duration by up to seven days.
+Relative to enrollment opening, reward accrual starts on day 7 and the four tiers unlock on days 37, 97, 187 and 372. Deposits are already in custody but earn no rewards and cannot be withdrawn during enrollment period. Total custody before maturity may therefore exceed the selected lock duration by up to seven days.
 
 The pause flag is independent of campaign status. It blocks new stakes only.
 
