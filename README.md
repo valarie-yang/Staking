@@ -4,6 +4,8 @@ A single-campaign ERC-20 staking protocol with time-locked principal, tier-weigh
 
 **Status:** Protocol specification; contract implementation and verification are pending.
 
+**Engineering portfolio focus:** Solidity contract interfaces, ERC-20 custody, time-dependent accounting, reward-index precision, state transitions and acceptance invariants. No contract build, test execution or deployment result is claimed. Start with the reward model, interface, and testing requirements below.
+
 ## Overview
 
 Participants deposit STK during a seven-day enrollment window and select a fixed lock tier. All positions begin accruing RWD at the same reward start timestamp. Rewards are distributed proportionally to active stake weight over time; users may claim independently of withdrawing principal.
