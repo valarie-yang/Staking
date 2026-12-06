@@ -362,7 +362,32 @@ For each registered user, cumulative paid plus pending must equal the independen
 - At rewardStart−1, rewardStart, rewardStart+1 and rewardEnd−1, rewardEnd, rewardEnd+1, verify time and reward behavior.
 - Check claim/withdraw and two mature withdrawals in either order at the same timestamp using an exact scenario (same final balances, accounting and event parameters, not necessarily event order); pause/stake ordering, independent asset failure, and no reward for unregistered users. Verify that when exactly one address enrolls and holds for all 365 days, it receives the entire budget exactly.
 - Compare claim frequencies: cumulative paid plus pending at the same timestamp must match exactly. Verify minimum emissions (one user earns 1 wei after one second; three equal users earn 1 wei each after three seconds); check maximum supply/weight, invalid token configurations and direct token transfers.
-- Full expected-result matrix and detailed numeric acceptance criteria: [protocol specification](staking产品设计.md#61-终审补充关键边界矩阵).
+- [Product design (中文)](staking产品设计.md) covers user-facing rules. Detailed technical acceptance follows.
+
+### Detailed acceptance cases
+
+**Lifecycle and permissions**
+
+- Unfunded: valid admin start only; stake/claim and pause/unpause NotFunded; withdraw NoPosition.
+- Scheduled: repeat start AlreadyFunded; stake EnrollmentNotStarted; claim NoReward; withdraw NoPosition; pause/unpause according to flag.
+- EnrollmentOpen: eligible new stake succeeds only if unpaused; claim NoReward; withdrawal StillLocked with position or NoPosition without; pause/unpause according to flag.
+- RewardsActive: new stake EnrollmentClosed; claim if accrued unpaid; mature withdrawal permitted; pause/unpause EnrollmentClosed.
+- Ended: claim historical unpaid rewards; withdraw any existing principal; no stake, renewal or admin pause changes. AlreadyFunded for repeat start in every funded state. AlreadyStaked has priority over time or pause for a previously enrolled address. Unauthorized administration takes priority.
+
+**Funding, inputs and time**
+
+- Valid minimum 31,536,000 wei and maximum 999,999,999,999,999,984,096,000 wei. Reject 0, min−1, min+1, max+1, max+31,536,000, 10²⁴ and 10²⁴+1. Verify fundedBudget and precise rewardRate, maximum valid rate 31,709,791,983,764,586 wei/s.
+- Test 1 STK−1 (reject), 1 STK, +1 wei in separate addresses. Exercise uint8 tiers 0–3 and reject 4/255. Verify original internal weight and all four maturity times; before maturity by one second StillLocked, at maturity succeeds.
+- Check enrollmentStart−1, enrollmentStart, rewardStart−1 and rewardStart. No accrual before or at rewardStart, first accrual at +1. Last-second 365-day registrant unlocks at rewardEnd; compare earned at end and end+1 with no write.
+
+**Reward and failure cases**
+
+- A=30 days, B=365 days, each 100 STK, enroll first/last seconds. At +15,500s exactly 11/20 RWD. A withdrawal freezes A and B continues 200/310 share; no redistribution. All users withdraw at 30 days: totalPrincipal and totalWeight become zero, enrollmentWeight fixed, totalPaid unchanged, historical earned frozen through campaign end; later claims exact. Zero registered users: zero weight and earned, full funding remains.
+- Minimum emissions with 3 equal users: +1s earns 0 each, NoReward; +3s earns 1 wei each, immediate repeat NoReward. Sole registrant +1s earns 1 wei. Normal budget 3 equal users +1s: 666,666,666,666,666 wei per user. Compare different claim frequencies at same timestamp; all invariants and independent reference floor. Test maximum supply/weight, every getter and all six exact event arguments.
+- Invalid token configuration and metadata; exact receipts, false/revert, insufficient balance/approval, direct transfers before/during/after, failed start permits retry. Outgoing transfer failures propagate; withdrawal never calls RWD and claim never calls STK, including balance reads. Before/after assert balances, accounting and events on failure.
+- Same timestamp claim/withdraw and two mature withdrawals in reversed order: compare exact-scenario final balances/accounting/event parameters (event ordering follows calls). Full pause no participants; fixed Admin participates as normal user.
+
+Implementation: W≤2×10²⁸; elapsed×rewardRate≤10²⁴. Use Math.mulDiv once for cumulative entitlement. Use cumulative claimed and frozen entitlement for withdrawn positions. Exact receipt registration follows successful transfer, payout ledger before external transfer. All six writes share nonReentrant; failure rolls back.
 
 ## Planned Repository Structure
 
@@ -394,7 +419,7 @@ There is no campaign cancellation, renewal, supplementary funding or recovery fu
 
 ## References
 
-- [Detailed protocol specification (中文)](staking产品设计.md)
+- [Product design (中文)](staking产品设计.md)
 - [Synthetix SIP-68](https://github.com/Synthetixio/SIPs/blob/master/content/sips/sip-68.md) — configurable reward-duration model.
 - [Credefi ProfitShare](https://www.credefi.io/news/how-to-calculate-your-earnings-in-credefis-profitshare-pool) — time-weighted reward allocation.
 - [ChainGPT staking pools](https://help.chaingpt.org/article/chaingpt-pad-staking-pools) — lock-tier and point-multiplier design.
