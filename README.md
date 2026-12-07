@@ -150,12 +150,12 @@ The pause flag is independent of campaign status. It blocks new stakes only and 
 
 ### Withdrawal and Reward Entitlement
 
-For a 90-day position, the following times are measured from rewardStart:
+The examples below use the first lock tier of 30 days, measured from the start of the reward period.
 
 | Withdrawal time | Principal | Reward entitlement |
 |---|---|---|
-| Day 60 | Reverts: lock has not matured | Earned rewards remain independently claimable |
-| Day 90 | Full STK returned | Earned rewards through withdrawal remain claimable |
+| 1 second before the 30-day lock expires | Reverts: lock has not matured | Earned rewards remain independently claimable |
+| At the 30-day lock expiry | Full STK returned | Earned rewards through withdrawal remain claimable |
 | Day 180 (if still staked) | Full STK returned | Includes eligible rewards earned after lock maturity |
 | Day 365 or later | Full STK returned | Accrual capped at rewardEnd; unpaid earned rewards remain claimable |
 | After withdrawal | Principal and recorded weight are zero | No new accrual; previously earned unpaid rewards remain claimable |
