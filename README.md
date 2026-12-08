@@ -1,8 +1,12 @@
 # Fixed-Term Staking Rewards
 
-**Version:** V1.2 · **Last updated:** 2026-12-08 11:31 (UTC+08:00)
+## Version History
 
-**Changes in V1.2:** Standardized withdrawal and weight terminology; added public tier configuration; specified reentrancy error precedence and contract-caller support; consolidated acceptance tests and boundary cases.
+| Version | Date | Changes |
+|---|---|---|
+| **V1.2** | 2026-12-08 | Unified withdrawal and weight terminology; added public tier configuration, reentrancy and contract-caller acceptance tests; consolidated verification requirements. |
+| V1.1 | 2026-12-07 | Refined withdrawal entitlement and boundary rules; separated product design from the technical specification; aligned the 30-day lock examples. |
+| V1 | 2026-12-01 | Defined the single-campaign, dual-token staking model, annual reward budget and core protocol specification. |
 
 A single-campaign ERC-20 staking protocol with time-locked principal, tier-weighted rewards, and a pre-funded annual reward budget.
 
