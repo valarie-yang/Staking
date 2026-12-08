@@ -4,7 +4,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
-| **V1.2** | 2026-12-08 | Unified terminology, public tier configuration and security/caller tests; consolidated verification; simplified lifecycle; grouped personal position queries without losing information. |
+| **V1.2** | 2026-12-08 | Clarified participation and administration; added public tier configuration and security tests; consolidated verification; simplified lifecycle and grouped position queries. |
 | V1.1 | 2026-12-07 | Refined withdrawal entitlement and boundary rules; separated product design from the technical specification; aligned the 30-day lock examples. |
 | V1 | 2026-12-01 | Defined the single-campaign, dual-token staking model, annual reward budget and core protocol specification. |
 
@@ -153,7 +153,8 @@ The pause flag is independent of campaign status. It blocks new stakes only and 
 
 ### 5. Administration
 
-- The administrator participates under the same rules as other users; both EOAs and contracts may stake, claim and withdraw. Identify the participant by msg.sender. Do not restrict callers using tx.origin or code-size checks. Only the fixed administrator may pause or resume enrollment after funding and before rewardStart.
+- Participation is open to eligible individual accounts and smart contracts, including multisig wallets. The administrator may participate on the same terms as any other user, without preferential staking or reward conditions.
+- The fixed administrator manages enrollment availability from successful funding until rewardStart. Only this account may pause or resume new registrations during that window.
 - Repeated pause or resume in the wrong state must revert.
 - Pause must not prevent claims or mature withdrawals.
 - No administrator-controlled asset withdrawal, upgrade, ownership transfer, campaign renewal or parameter update.
@@ -345,6 +346,7 @@ Token transfer failures propagate through the token/SafeERC20. ReceiptMismatch i
 
 - Solidity ^0.8.28; OpenZeppelin Contracts v5.1.0.
 - Use IERC20, IERC20Metadata, SafeERC20, ReentrancyGuard and Math.mulDiv. Invalid or unreadable token metadata must map to InvalidConfiguration, including malformed return data; validate using the declared token assumptions. Preserve address and uint8 getter ABI even if internal variables use token interfaces or enums.
+- Participant positions, event identities and payouts are attributed to the direct caller (msg.sender). Eligibility and authorization depend on the caller's role and position, not the transaction origin (tx.origin) or account code size. This keeps contract accounts and individual wallets interoperable without granting additional privileges.
 - Validate permissions and conditions before committing economic changes; maintain consistent accounting around external transfers.
 - No participant enumeration in production accounting.
 - Total enrollment weight (enrollmentWeight) ≤ 2×10²⁸ and elapsed×rewardRate ≤ 10²⁴. Use Math.mulDiv once for cumulative entitlement. Track cumulative claimed and frozen entitlement for withdrawn positions. Register input positions only after exact receipt validation; update payout accounting before external transfers.
@@ -380,7 +382,7 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 - Ended (3): claim historical unpaid rewards or NoReward; withdraw any remaining principal or NoPosition; no new stakes or administration changes. Test all four states against all six write actions. AlreadyFunded and AlreadyStaked apply in all relevant states; compound-error tests establish the exact Required Errors order, including Unauthorized before campaign validation.
 - Test pause/unpause from nonadmin and repeated calls in a valid window. Pause only prevents new stakes. Pause may remain true after rewardStart; claims and mature withdrawals remain available. At a single timestamp compare pause→stake (rejected) and stake→pause (stake remains).
 - Deploy a helper contract holding STK. An EOA calls the helper to approve and stake from the helper's own balance, then claim and withdraw at valid times. Verify the position and events use the helper address and the helper receives RWD and STK; the initiating EOA has no position or payout.
-- Use a separate helper contract as the fixed admin in another pool. Through its external forwarding methods, fund, pause/unpause and stake as a normal participant; verify registration, payout and permanent participation under the same rules. Exercise authorized actions via the helper and unauthorized direct calls by an EOA. These cases prohibit tx.origin-based or code-size-based caller filters.
+- Use a separate helper contract as the fixed admin in another pool. Through its external forwarding methods, fund, pause/unpause and stake as a normal participant; verify registration, payout and permanent participation under the same rules. Exercise authorized actions via the helper and unauthorized direct calls by an EOA. Assert identical eligibility and accounting rules for direct individual-wallet and contract-account participation; no position, payout or administrative authority is attributed to the initiating EOA on behalf of the helper.
 
 ### T05 — Entitlement and withdrawal
 
