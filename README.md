@@ -4,7 +4,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
-| **V1.2** | 2026-12-08 | Unified withdrawal and weight terminology; added public tier configuration, reentrancy and contract-caller acceptance tests; consolidated verification requirements. |
+| **V1.2** | 2026-12-08 | Unified terminology; added public tier configuration and security/caller tests; consolidated verification; simplified to four states with immediate enrollment on funding. |
 | V1.1 | 2026-12-07 | Refined withdrawal entitlement and boundary rules; separated product design from the technical specification; aligned the 30-day lock examples. |
 | V1 | 2026-12-01 | Defined the single-campaign, dual-token staking model, annual reward budget and core protocol specification. |
 
@@ -16,7 +16,7 @@ A single-campaign ERC-20 staking protocol with time-locked principal, tier-weigh
 
 ## Overview
 
-Participants deposit STK during a seven-day enrollment window and select a fixed lock tier. All positions begin accruing RWD at the same reward start timestamp. Rewards accrue at each participant’s fixed share of the total enrollment weight (enrollmentWeight) over time; users may claim rewards independently of withdrawing principal. Once their selected lock matures, users may withdraw all principal even before the campaign ends; earned but unclaimed rewards remain claimable, and no further rewards accrue after withdrawal.
+Participants deposit STK during a seven-day enrollment window that opens immediately upon successful funding and select a fixed lock tier. All positions begin accruing RWD at the same reward start timestamp. Rewards accrue at each participant’s fixed share of the total enrollment weight (enrollmentWeight) over time; users may claim rewards independently of withdrawing principal. Once their selected lock matures, users may withdraw all principal even before the campaign ends; earned but unclaimed rewards remain claimable, and no further rewards accrue after withdrawal.
 
 The protocol separates principal custody from reward funding. Each pool runs one immutable campaign, with no renewal or additional funding.
 
@@ -27,7 +27,7 @@ The protocol separates principal custody from reward funding. Each pool runs one
 | Staking asset | STK (18 decimals) |
 | Reward asset | RWD (18 decimals) |
 | Test token supply | 1,000,000 of each, minted once |
-| Enrollment delay after funding | 1 hour |
+| Enrollment opening | Immediately upon successful funding |
 | Enrollment duration | 7 days |
 | Reward duration | 365 days (31,536,000 seconds) |
 | Example budget | 63,072 RWD |
@@ -77,7 +77,7 @@ flowchart LR
 
 **Configuration and funding**
 
-- **Contract responsibilities：** Constructor, start, status and tierConfig; schedule one campaign and verify RWD received
+- **Contract responsibilities：** Constructor, start, status and tierConfig; verify RWD received and open enrollment for one campaign
 
 **Position registration**
 
@@ -106,13 +106,12 @@ Use a fixed administrator and an independent pause flag; do not expose ownership
 
 | Status | Condition |
 |---|---|
-| 0 — Unfunded | Campaign not funded |
-| 1 — Scheduled | Funded; before enrollmentStart |
-| 2 — EnrollmentOpen | enrollmentStart ≤ time < rewardStart |
-| 3 — RewardsActive | rewardStart ≤ time < rewardEnd |
-| 4 — Ended | time ≥ rewardEnd |
+| 0 — Unfunded | fundedBudget = 0 |
+| 1 — EnrollmentOpen | Funded; enrollmentStart ≤ time < rewardStart |
+| 2 — RewardsActive | Funded; rewardStart ≤ time < rewardEnd |
+| 3 — Ended | Funded; time ≥ rewardEnd |
 
-Funding at timestamp T schedules enrollment for T + 1 hour. The enrollment window lasts seven days, ending exactly at rewardStart. The reward window ends at rewardStart + 365 days. All lock maturities are calculated from rewardStart.
+Successful funding at timestamp T immediately opens enrollment: enrollmentStart = T, rewardStart = T + 7 days, and rewardEnd = rewardStart + 365 days. All lock maturities are calculated from rewardStart. Derive status() from fundedBudget and block.timestamp: return Unfunded first if the budget is zero, otherwise EnrollmentOpen before rewardStart, RewardsActive before rewardEnd, or Ended. Do not maintain a separate mutable campaign status or require a transition transaction. A valid stake can succeed at the same timestamp as successful funding, in a subsequent call.
 
 Relative to enrollment opening, reward accrual starts on day 7 and the four tiers unlock on days 37, 97, 187 and 372. Deposits are already in custody during enrollment but earn no rewards and cannot be withdrawn. Total custody before maturity may therefore exceed the selected lock duration by up to seven days.
 
@@ -123,10 +122,10 @@ The pause flag is independent of campaign status. It blocks new stakes only and 
 ### 1. Initialization and Funding
 
 - Configure distinct, nonzero contract addresses for STK and RWD and a fixed nonzero administrator. Validate token code, readable metadata, 18 decimals and the specified fixed initial supply (10²⁴ smallest units each); deploy only known fixed-supply exact-transfer test tokens.
-- Only the administrator may call `start(budgetWei)`, once per pool.
+- Only the administrator may call `start(budgetWei)`, once per pool. A successful start opens enrollment immediately and sets all three campaign timestamps.
 - The budget must be positive, at most 1,000,000 RWD, and divisible by 31,536,000 in smallest units. The minimum valid budget is 31,536,000 wei RWD; the maximum is floor(10²⁴ / 31,536,000) × 31,536,000 = 999,999,999,999,999,984,096,000 wei. The nominal 1,000,000 RWD cap itself is not divisible and is invalid. A failed start leaves the campaign unfunded and may be retried.
 - Verify that the RWD received equals the requested budget. Pre-existing token balances are not funding.
-- Persist the funded budget, timestamps and emission rate. No subsequent modification is permitted.
+- Persist the funded budget, timestamps and emission rate. No subsequent modification is permitted. Emit CampaignScheduled to record the successful funding and immutable campaign timestamps.
 
 ### 2. Staking
 
@@ -291,12 +290,11 @@ event Unpaused(address indexed admin);
 
 1. NotFunded()
 2. AlreadyStaked()
-3. EnrollmentNotStarted()
-4. EnrollmentClosed()
-5. StakingPaused()
-6. InvalidAmount()
-7. InvalidTier()
-8. ReceiptMismatch()
+3. EnrollmentClosed()
+4. StakingPaused()
+5. InvalidAmount()
+6. InvalidTier()
+7. ReceiptMismatch()
 
 **claim**
 
@@ -345,24 +343,23 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 
 ### T02 — Funding and campaign time
 
-- Admin funds once, with an exact receipt. Verify fundedBudget, rewardRate, enrollmentStart = funding time + 1 hour, rewardStart = enrollmentStart + 7 days, rewardEnd = rewardStart + 365 days. Verify CampaignScheduled including indexed admin and all numeric parameters.
+- Admin funds once, with an exact receipt. Verify fundedBudget, rewardRate, enrollmentStart = funding time, rewardStart = enrollmentStart + 7 days, rewardEnd = rewardStart + 365 days. Verify CampaignScheduled including indexed admin and all numeric parameters.
 - Test valid minimum 31,536,000 wei and maximum 999,999,999,999,999,984,096,000 wei; reject 0, min−1, min+1, max+1, max+31,536,000, 10²⁴ and 10²⁴+1 with InvalidBudget(). Verify exact maximum rate of 31,709,791,983,764,586 wei/s.
 - Test nonadmin, repeated funding, insufficient balance/allowance, false/reverting transfers and receipt mismatch. Failed start leaves the pool unfunded and allows retry. Pre-existing RWD transfers do not contribute to fundedBudget.
-- Exercise enrollmentStart−1, enrollmentStart and enrollmentStart+1; rewardStart−1, rewardStart and rewardStart+1; rewardEnd−1, rewardEnd and rewardEnd+1. Assert status, whether new stake is accepted, and reward entitlement at each boundary. Accrual is zero at rewardStart, starts after it, and is capped at rewardEnd. Compare earned at end and end+1 without an intervening write.
+- At T−1 (before funding scheduled in the test at T), assert status 0, zero timestamps and NotFunded for stake. At T, fund and assert status 1, enrollmentStart = T, and a valid distinct participant can stake immediately; at T+1 enrollment remains open. Do not rewind time on a funded pool to simulate the pre-funding state. At rewardStart−1, rewardStart and rewardStart+1, and rewardEnd−1, rewardEnd and rewardEnd+1, assert status, whether new stake is accepted, and reward entitlement. Accrual is zero at rewardStart, starts after it, and is capped at rewardEnd. Compare earned at end and end+1 without an intervening write.
 
 ### T03 — Tier discovery and enrollment
 
-- Query all four valid tierConfig IDs before funding, from an address that never staked. Assert exact duration seconds and basis points using the Protocol Parameters table. Repeat through all five campaign states, during pause and after withdrawal; check that values are unchanged. Exercise all invalid uint8 IDs 4–255 and assert InvalidTier(). An unregistered address's multiplierBpsOf is zero.
+- Query all four valid tierConfig IDs before funding, from an address that never staked. Assert exact duration seconds and basis points using the Protocol Parameters table. Repeat through all four campaign states, during pause and after withdrawal; check that values are unchanged. Exercise all invalid uint8 IDs 4–255 and assert InvalidTier(). An unregistered address's multiplierBpsOf is zero.
 - Register each valid tier with exact STK receipts. Confirm multiplier, weight, maturity, principal, permanent hasStaked and event Staked. Derive unlockTime from rewardStart, including a user registering in the last eligible second. Match the values returned by tierConfig. Before maturity by one second withdraw reverts StillLocked; at exact maturity succeeds. Last-second 365-day registrant unlocks at rewardEnd.
-- Test 1 STK−1 (reject), 1 STK, and 1 STK+1 wei with distinct callers. Invalid stake tiers 4/255, non-exact transfer receipt, insufficient token balance/allowance, false/reverting transfers, duplicate stake before and after withdrawal, and attempts before enrollment opens, when paused or at/after rewardStart. Assert the specified error precedence.
+- Test 1 STK−1 (reject), 1 STK, and 1 STK+1 wei with distinct callers. Invalid stake tiers 4/255, non-exact transfer receipt, insufficient token balance/allowance, false/reverting transfers, duplicate stake before and after withdrawal, and attempts before funding, when paused or at/after rewardStart. Assert the specified error precedence.
 
 ### T04 — Caller and lifecycle permissions
 
-- Unfunded: valid admin start only; stake/claim and pause/unpause NotFunded; withdraw NoPosition.
-- Scheduled: repeat start AlreadyFunded; stake EnrollmentNotStarted; claim NoReward; withdraw NoPosition; pause/unpause according to the current flag.
-- EnrollmentOpen: eligible new stake succeeds only if unpaused; claim NoReward; withdraw StillLocked with a position or NoPosition without; pause/unpause according to flag.
-- RewardsActive: new stake EnrollmentClosed; claim if accrued unpaid, otherwise NoReward; withdraw if mature; pause/unpause EnrollmentClosed.
-- Ended: claim historical unpaid rewards or NoReward; withdraw any remaining principal or NoPosition; no new stakes or administration changes. Test all five states against all six write actions. AlreadyFunded and AlreadyStaked apply in all relevant states; compound-error tests establish the exact Required Errors order, including Unauthorized before campaign validation.
+- Unfunded (0): only a valid admin start opens enrollment; stake/claim and authorized pause/unpause revert NotFunded; withdraw reverts NoPosition.
+- EnrollmentOpen (1): repeat admin start reverts AlreadyFunded; eligible new stake succeeds only if unpaused, including immediately after funding; claim reverts NoReward; withdraw reverts StillLocked with a position or NoPosition without; authorized pause/unpause according to flag.
+- RewardsActive (2): new stake EnrollmentClosed; claim if accrued unpaid, otherwise NoReward; withdraw if mature; pause/unpause EnrollmentClosed.
+- Ended (3): claim historical unpaid rewards or NoReward; withdraw any remaining principal or NoPosition; no new stakes or administration changes. Test all four states against all six write actions. AlreadyFunded and AlreadyStaked apply in all relevant states; compound-error tests establish the exact Required Errors order, including Unauthorized before campaign validation.
 - Test pause/unpause from nonadmin and repeated calls in a valid window. Pause only prevents new stakes. Pause may remain true after rewardStart; claims and mature withdrawals remain available. At a single timestamp compare pause→stake (rejected) and stake→pause (stake remains).
 - Deploy a helper contract holding STK. An EOA calls the helper to approve and stake from the helper's own balance, then claim and withdraw at valid times. Verify the position and events use the helper address and the helper receives RWD and STK; the initiating EOA has no position or payout.
 - Use a separate helper contract as the fixed admin in another pool. Through its external forwarding methods, fund, pause/unpause and stake as a normal participant; verify registration, payout and permanent participation under the same rules. Exercise authorized actions via the helper and unauthorized direct calls by an EOA. These cases prohibit tx.origin-based or code-size-based caller filters.
@@ -423,7 +420,7 @@ forge test --gas-report
 
 The single business contract accepts two independent deployed ERC-20 assets. The V1 model assumes ordinary, fixed-supply ERC-20 tokens with exact transfers and no blacklist, pause, transfer fees or external transfer callbacks. Constructor metadata checks do not certify arbitrary tokens. It deliberately retains expired position weights until withdrawal. A 30-day position can remain eligible for another 335 days after maturity, so the relative multiplier is the only additional incentive for a longer lock. A withdrawal does not increase other participants’ reward share; unused allocation remains unallocated.
 
-There is no campaign cancellation, renewal, supplementary funding or recovery function for direct token transfers or unused rewards; these amounts can remain permanently in the contract. The fixed administrator controls enrollment availability and is trusted to schedule and operate the campaign responsibly. The administrator may be an EOA or multisig address. Loss of admin access can prevent resumption of enrollment but cannot prevent otherwise valid withdrawals or claims. The design is not yet audited or production deployed.
+There is no campaign cancellation, renewal, supplementary funding or recovery function for direct token transfers or unused rewards; these amounts can remain permanently in the contract. The fixed administrator controls enrollment availability and is trusted to choose the funding time and operate the campaign responsibly. The administrator may be an EOA or multisig address. Loss of admin access can prevent resumption of enrollment but cannot prevent otherwise valid withdrawals or claims. The design is not yet audited or production deployed.
 
 ## References
 
