@@ -4,7 +4,7 @@
 
 | Version | Date | Changes |
 |---|---|---|
-| **V1.2** | 2026-12-08 | Unified terminology; added public tier configuration and security/caller tests; consolidated verification; simplified to four states with immediate enrollment on funding. |
+| **V1.2** | 2026-12-08 | Unified terminology, public tier configuration and security/caller tests; consolidated verification; simplified lifecycle; grouped personal position queries without losing information. |
 | V1.1 | 2026-12-07 | Refined withdrawal entitlement and boundary rules; separated product design from the technical specification; aligned the 30-day lock examples. |
 | V1 | 2026-12-01 | Defined the single-campaign, dual-token staking model, annual reward budget and core protocol specification. |
 
@@ -49,7 +49,7 @@ The protocol separates principal custody from reward funding. Each pool runs one
 |---|---|
 | Total enrollment weight (enrollmentWeight) | Sum of all original registered position weights. Increases during enrollment and is fixed at enrollment close. |
 | Total active weight (totalWeight) | Sum of current active position weights. Increases with staking and decreases with withdrawal. |
-| Active position weight (weightOf(user)) | Weight of the user's remaining principal. Zero after withdrawal. |
+| Active position weight (positionOf(user): weight) | Weight of the user's remaining principal. Zero after withdrawal. |
 
 The weight of a newly registered position equals principal in smallest units multiplied by its tier multiplier in basis points. The reward denominator is always enrollmentWeight.
 
@@ -81,7 +81,7 @@ flowchart LR
 
 **Position registration**
 
-- **Contract responsibilities：** stake; validate tier and enrollment, persist principal, weight and maturity
+- **Contract responsibilities：** stake and positionOf; validate tier and enrollment, persist and read the participant position
 
 **Reward accounting**
 
@@ -203,6 +203,7 @@ After Alice withdraws at maturity, Bob continues accruing at 200/310 of the emis
 
 ```solidity
 interface IStakingRewards {
+    // State-changing operations (6)
     function start(uint256 budgetWei) external;
     function stake(uint256 amount, uint8 tier) external;
     function claim() external;
@@ -210,19 +211,24 @@ interface IStakingRewards {
     function pause() external;
     function unpause() external;
 
+    // Explicit read functions (4)
     function status() external view returns (uint8);
-    function paused() external view returns (bool);
     function tierConfig(uint8 tier)
         external pure returns (uint256 lockDuration, uint256 multiplierBps);
-    function hasStaked(address user) external view returns (bool);
+    function earned(address user) external view returns (uint256);
+    function positionOf(address user) external view returns (
+        bool hasStaked,
+        uint256 principal,
+        uint256 weight,
+        uint256 multiplierBps,
+        uint256 unlockTime
+    );
+
+    // Global state getters (13)
+    function paused() external view returns (bool);
     function totalPrincipal() external view returns (uint256);
     function totalWeight() external view returns (uint256);
     function enrollmentWeight() external view returns (uint256);
-    function principalOf(address user) external view returns (uint256);
-    function weightOf(address user) external view returns (uint256);
-    function multiplierBpsOf(address user) external view returns (uint256);
-    function unlockTimeOf(address user) external view returns (uint256);
-    function earned(address user) external view returns (uint256);
     function fundedBudget() external view returns (uint256);
     function totalPaid() external view returns (uint256);
     function rewardRate() external view returns (uint256);
@@ -237,9 +243,21 @@ interface IStakingRewards {
 
 Constructor: `StakingRewards(address stk, address rwd, address admin)`.
 
-**Tier configuration.** `tierConfig(uint8 tier)` returns the fixed lock duration in seconds and the multiplier in basis points from the Protocol Parameters table. Valid IDs 0–3 return (2,592,000, 11,000), (7,776,000, 13,000), (15,552,000, 15,000), and (31,536,000, 20,000), respectively. All uint8 IDs 4–255 revert InvalidTier(). The query is available to every caller before funding, during all campaign states, while paused, and after withdrawal. Derive staking tier parameters from the same fixed configuration. multiplierBpsOf(address) is the historical position multiplier, zero for an unregistered address and unchanged after withdrawal.
+The required protocol ABI contains 23 functions: six state-changing operations, four explicit read functions, and thirteen state getters. Implement the global getters with matching public state variables; asset addresses and the administrator can be address public immutable variables. Cast asset addresses to IERC20 for token operations, or return address from explicit getters if storing typed private references. This allows ten explicitly written public/external functions, plus the constructor and any internal helpers. Keep internal accounting data and constants that do not require independent queries private or internal; public constants would generate additional, unnecessary getters. The personal position is grouped in a single private mapping-backed read interface, not separate per-field getters. No new write operation or change to economic rules is introduced.
 
-Amounts are denominated in smallest token units; exposed weight = principalWei × multiplierBps (not divided by 10,000), and display weight = internal weight / 10²². Withdrawn.weight is the removed active position weight. Unregistered positions return zero values. All campaign timestamps, funding, rates and accounting values start at zero; paused and hasStaked start false. Read-only queries do not mutate state. Historical maturity and multiplier remain readable after withdrawal.
+**Tier configuration.** `tierConfig(uint8 tier)` returns the fixed lock duration in seconds and the multiplier in basis points from the Protocol Parameters table. Valid IDs 0–3 return (2,592,000, 11,000), (7,776,000, 13,000), (15,552,000, 15,000), and (31,536,000, 20,000), respectively. All uint8 IDs 4–255 revert InvalidTier(). The query is available to every caller before funding, during all campaign states, while paused, and after withdrawal. Derive staking tier parameters from the same fixed configuration. The historical position multiplier is returned by positionOf; it is distinct from the public configuration query.
+
+**Position query.** positionOf(user) returns the user's permanent participation marker (hasStaked), current STK principal, current active position weight, historical multiplier in basis points, and absolute unlock timestamp. It is callable by any address at all campaign states, including during pause. The historical tier is uniquely identified by the historical multiplier and the four fixed tier configurations; no additional tier query is needed.
+
+| Position | hasStaked | Principal / weight | Multiplier / unlock time |
+|---|---|---|---|
+| Never registered | false | 0 / 0 | 0 / 0 |
+| Registered, not withdrawn | true | Registered values | Registered values |
+| Withdrawn | true | 0 / 0 | Historical values |
+
+Maturity or campaign end alone does not clear a position. Claiming rewards does not change any of the five position fields; earned(user) returns the separately calculated unpaid reward, including any frozen outstanding entitlement after withdrawal.
+
+Amounts are denominated in smallest token units; exposed weight = principalWei × multiplierBps (not divided by 10,000), and display weight = internal weight / 10²². Withdrawn.weight is the removed active position weight. All campaign timestamps, funding, rates and accounting values start at zero; paused starts false. Read-only queries do not mutate state.
 
 ## Required Events
 
@@ -350,8 +368,8 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 
 ### T03 — Tier discovery and enrollment
 
-- Query all four valid tierConfig IDs before funding, from an address that never staked. Assert exact duration seconds and basis points using the Protocol Parameters table. Repeat through all four campaign states, during pause and after withdrawal; check that values are unchanged. Exercise all invalid uint8 IDs 4–255 and assert InvalidTier(). An unregistered address's multiplierBpsOf is zero.
-- Register each valid tier with exact STK receipts. Confirm multiplier, weight, maturity, principal, permanent hasStaked and event Staked. Derive unlockTime from rewardStart, including a user registering in the last eligible second. Match the values returned by tierConfig. Before maturity by one second withdraw reverts StillLocked; at exact maturity succeeds. Last-second 365-day registrant unlocks at rewardEnd.
+- Query all four valid tierConfig IDs before funding, from an address that never staked. Assert exact duration seconds and basis points using the Protocol Parameters table. Repeat through all four campaign states, during pause and after withdrawal; check that values are unchanged. Exercise all invalid uint8 IDs 4–255 and assert InvalidTier(). For an unregistered address, positionOf returns (false, 0, 0, 0, 0).
+- Register each valid tier with exact STK receipts. Assert all five positionOf fields (including permanent hasStaked) and the Staked event. Derive unlockTime from rewardStart, including a user registering in the last eligible second. Match the values returned by tierConfig. Before maturity by one second withdraw reverts StillLocked; at exact maturity succeeds. Last-second 365-day registrant unlocks at rewardEnd.
 - Test 1 STK−1 (reject), 1 STK, and 1 STK+1 wei with distinct callers. Invalid stake tiers 4/255, non-exact transfer receipt, insufficient token balance/allowance, false/reverting transfers, duplicate stake before and after withdrawal, and attempts before funding, when paused or at/after rewardStart. Assert the specified error precedence.
 
 ### T04 — Caller and lifecycle permissions
@@ -368,7 +386,7 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 
 - Confirm identical accrual for equal-weight participants who enroll at different times. Separate Alice (100 STK, 30-day tier) and Bob (100 STK, 365-day tier) start accruing together. At +15,500 seconds they earn exactly 11 and 20 RWD. After Alice withdraws, freeze her entitlement and preserve Bob's 200/310 allocation; no redistribution.
 - For all 30-day users withdrawing at maturity: totalPrincipal and totalWeight become zero; individual principal and active position weight become zero; enrollmentWeight stays fixed; totalPaid unchanged until claim. All principal is returned, earned remains frozen through rewardEnd, subsequent claims pay the exact historic outstanding entitlement. Verify previously claimed rewards are deducted.
-- No participants (including enrollment paused throughout): zero weight, principal and earned; entire budget stays. An unregistered address earns zero. Unwithdrawn principal and active position weight remain intact at rewardEnd. All valid positions can withdraw at/after maturity, including after rewardEnd. A successful withdrawal retains the historical tier, multiplier, maturity and hasStaked.
+- No participants (including enrollment paused throughout): zero weight, principal and earned; entire budget stays. An unregistered address earns zero. Unwithdrawn principal and active position weight remain intact at rewardEnd. All valid positions can withdraw at/after maturity, including after rewardEnd. After successful withdrawal, positionOf returns true, zero principal and zero weight, with its original multiplier and maturity unchanged; the historical tier remains identifiable by tierConfig.
 - Minimum reward rate with three equal participants: +1 second earns zero each, NoReward; +3 seconds earns one wei each; immediate repeat NoReward. Sole registrant +1 second earns one wei at minimum rate. Normal budget with three equal participants at +1 second earns 666,666,666,666,666 wei each. When exactly one address participates and holds for the full 365 days, cumulative entitlement equals the entire budget. Test maximum supply and weight.
 - Compare different claim frequencies and claim/withdraw order at the same timestamp, as well as two mature withdrawals in reversed order. For exact scenarios require identical final balances, accounting and event parameters; event order follows the actual call sequence. Claim and withdraw are independent and pay only msg.sender.
 
@@ -380,12 +398,12 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 
 ### T07 — Observability and accounting invariants
 
-- Verify every public getter across initial, funded, enrolled, claimed, withdrawn and ended states, including tierConfig and historical multiplier, status and pause flag. Assert all six business events once per success, exact indexed fields and all arguments; failed transactions retain no business logs. Withdrawn.weight reports the removed active position weight; withdrawal emits no RewardClaimed.
+- Verify all 17 read interfaces across initial, funded, enrolled, claimed, matured but not withdrawn, withdrawn and ended states. Check all five positionOf fields for each case, including an unregistered address, a claimant (no position changes), and a withdrawn position (zero principal/weight, permanent participation, historical multiplier and maturity intact); check public tierConfig and earned independently, as well as status and pause flag. Assert all six business events once per success, exact indexed fields and all arguments; failed transactions retain no business logs. Withdrawn.weight reports the removed active position weight; withdrawal emits no RewardClaimed.
 - Maintain the expected original registered position weight for each test participant in the test harness. Check total enrollment weight increases only at successful registration and is fixed after enrollment; total active weight changes with stake/withdrawal and equals the sum of current active position weights.
 
 ```text
-totalPrincipal = sum(principalOf(user))
-totalWeight = sum(weightOf(user))
+totalPrincipal = sum(principal returned by positionOf(user))
+totalWeight = sum(weight returned by positionOf(user))
 enrollmentWeight = sum(original registered weights)
 STK balance held by pool >= totalPrincipal
 totalPaid + sum(earned(user)) <= fundedBudget
