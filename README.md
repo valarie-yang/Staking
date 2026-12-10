@@ -4,7 +4,8 @@
 
 | Version | Date | Changes |
 |---|---|---|
-| **V1.2** | 2026-12-08 | Clarified participation and administration; added public tier configuration and security tests; consolidated verification; simplified lifecycle and grouped position queries. |
+| **V1.3** | 2026-12-10 | Reused OpenZeppelin Pausable; aligned inherited getters, errors, events and acceptance criteria without changing campaign rules. |
+| V1.2 | 2026-12-08 | Clarified participation and administration; added public tier configuration and security tests; consolidated verification; simplified lifecycle and grouped position queries. |
 | V1.1 | 2026-12-07 | Refined withdrawal entitlement and boundary rules; separated product design from the technical specification; aligned the 30-day lock examples. |
 | V1 | 2026-12-01 | Defined the single-campaign, dual-token staking model, annual reward budget and core protocol specification. |
 
@@ -97,10 +98,10 @@ flowchart LR
 
 **Administration**
 
-- **Contract responsibilities：** pause, unpause, getters and events
+- **Contract responsibilities：** pause, unpause, inherited Pausable status getter and events
 
 
-Use a fixed administrator and an independent pause flag; do not expose ownership transfer, arbitrary rescue or a generic pause mechanism that changes the specified validation order. The pool never mints tokens. Implement and verify the modules in dependency order: fixed-supply tokens, funding and lifecycle, stake registration, direct reward calculation, claim and withdrawal, then administration and observability. Fault-injection tokens are test-only substitutes, not supported deployment assets. All mandatory verification is specified in the single Testing Requirements section below.
+Use a fixed administrator and OpenZeppelin Pausable for the independent enrollment pause flag; do not expose ownership transfer or arbitrary rescue. Preserve the specified validation order. The pool never mints tokens. Implement and verify the modules in dependency order: fixed-supply tokens, funding and lifecycle, stake registration, direct reward calculation, claim and withdrawal, then administration and observability. Fault-injection tokens are test-only substitutes, not supported deployment assets. All mandatory verification is specified in the single Testing Requirements section below.
 
 ## Campaign Lifecycle
 
@@ -225,8 +226,10 @@ interface IStakingRewards {
         uint256 unlockTime
     );
 
-    // Global state getters (13)
+    // Pause state (1; inherited from Pausable)
     function paused() external view returns (bool);
+
+    // Global state getters (12)
     function totalPrincipal() external view returns (uint256);
     function totalWeight() external view returns (uint256);
     function enrollmentWeight() external view returns (uint256);
@@ -244,7 +247,7 @@ interface IStakingRewards {
 
 Constructor: `StakingRewards(address stk, address rwd, address admin)`.
 
-The required protocol ABI contains 23 functions: six state-changing operations, four explicit read functions, and thirteen state getters. Implement the global getters with matching public state variables; asset addresses and the administrator can be address public immutable variables. Cast asset addresses to IERC20 for token operations, or return address from explicit getters if storing typed private references. This allows ten explicitly written public/external functions, plus the constructor and any internal helpers. Keep internal accounting data and constants that do not require independent queries private or internal; public constants would generate additional, unnecessary getters. The personal position is grouped in a single private mapping-backed read interface, not separate per-field getters. No new write operation or change to economic rules is introduced.
+The required protocol ABI contains 23 functions: six state-changing operations, four explicit read functions, the Pausable `paused()` read function, and twelve global state getters. Inherit `Pausable` and `ReentrancyGuard`; keep `paused()` in the interface and explicitly resolve the inherited/interface declaration with `override(Pausable, IStakingRewards)`, returning `super.paused()`. Do not declare a separate pause variable. Implement the remaining global getters with matching public state variables; asset addresses and the administrator can be address public immutable variables. Cast asset addresses to IERC20 for token operations, or return address from explicit getters if storing typed private references. This requires ten business functions plus the `paused()` override, constructor and any internal helpers. Keep internal accounting data and constants that do not require independent queries private or internal; public constants would generate additional, unnecessary getters. The personal position is grouped in a single private mapping-backed read interface, not separate per-field getters. No new write operation or change to economic rules is introduced.
 
 **Tier configuration.** `tierConfig(uint8 tier)` returns the fixed lock duration in seconds and the multiplier in basis points from the Protocol Parameters table. Valid IDs 0–3 return (2,592,000, 11,000), (7,776,000, 13,000), (15,552,000, 15,000), and (31,536,000, 20,000), respectively. All uint8 IDs 4–255 revert InvalidTier(). The query is available to every caller before funding, during all campaign states, while paused, and after withdrawal. Derive staking tier parameters from the same fixed configuration. The historical position multiplier is returned by positionOf; it is distinct from the public configuration query.
 
@@ -280,11 +283,18 @@ event Staked(
 );
 event Withdrawn(address indexed user, uint256 amount, uint256 weight);
 event RewardClaimed(address indexed user, uint256 amount);
-event Paused(address indexed admin);
-event Unpaused(address indexed admin);
+// Inherited from OpenZeppelin Pausable; account is not indexed.
+event Paused(address account);
+event Unpaused(address account);
 ```
 
+The first four events are protocol-specific. `Paused` and `Unpaused` are inherited; do not redeclare or manually emit them. Each logs the direct administrator address as non-indexed event data.
+
 ## Required Errors
+
+**Shared pause errors**
+
+- `EnforcedPause()` and `ExpectedPause()` are inherited from OpenZeppelin Pausable v5.1.0.
 
 **Shared reentrancy guard**
 
@@ -310,7 +320,7 @@ event Unpaused(address indexed admin);
 1. NotFunded()
 2. AlreadyStaked()
 3. EnrollmentClosed()
-4. StakingPaused()
+4. EnforcedPause()
 5. InvalidAmount()
 6. InvalidTier()
 7. ReceiptMismatch()
@@ -330,14 +340,14 @@ event Unpaused(address indexed admin);
 1. Unauthorized()
 2. NotFunded()
 3. EnrollmentClosed()
-4. AlreadyPaused()
+4. EnforcedPause()
 
 **unpause**
 
 1. Unauthorized()
 2. NotFunded()
 3. EnrollmentClosed()
-4. NotPaused()
+4. ExpectedPause()
 
 
 Token transfer failures propagate through the token/SafeERC20. ReceiptMismatch is for exact funding/staking receipts; claim/withdraw do not require caller allowances. The supported assets transfer exact amounts. Successful business operations emit the corresponding event exactly once, with Withdrawn.weight the removed active position weight; withdrawal does not emit RewardClaimed. Failed operations leave balances, events and accounting unchanged. All six state-changing entry points share ReentrancyGuard. A nested call reverts ReentrancyGuardReentrantCall() before business validation. Unauthorized administration and duplicate participation take precedence as listed; withdrawals and claims pay only the caller.
@@ -345,8 +355,9 @@ Token transfer failures propagate through the token/SafeERC20. ReceiptMismatch i
 ## Implementation Constraints
 
 - Solidity ^0.8.28; OpenZeppelin Contracts v5.1.0.
-- Use IERC20, IERC20Metadata, SafeERC20, ReentrancyGuard and Math.mulDiv. Invalid or unreadable token metadata must map to InvalidConfiguration, including malformed return data; validate using the declared token assumptions. Preserve address and uint8 getter ABI even if internal variables use token interfaces or enums.
+- Use IERC20, IERC20Metadata, SafeERC20, Pausable, ReentrancyGuard and Math.mulDiv. Invalid or unreadable token metadata must map to InvalidConfiguration, including malformed return data; validate using the declared token assumptions. Preserve address and uint8 getter ABI even if internal variables use token interfaces or enums.
 - Participant positions, event identities and payouts are attributed to the direct caller (msg.sender). Eligibility and authorization depend on the caller's role and position, not the transaction origin (tx.origin) or account code size. This keeps contract accounts and individual wallets interoperable without granting additional privileges.
+- Preserve exact pause validation precedence: in `stake`, call `_requireNotPaused()` after the funding, duplicate-registration and enrollment-window checks and before amount/tier checks. In `pause` and `unpause`, apply `nonReentrant` first, then administrator authorization, funding and enrollment-window checks, followed by `_pause()` or `_unpause()` respectively. The inherited helpers validate the pause flag, update it and emit the standard event. Do not apply pause modifiers to `start`, `claim` or `withdraw`.
 - Validate permissions and conditions before committing economic changes; maintain consistent accounting around external transfers.
 - No participant enumeration in production accounting.
 - Total enrollment weight (enrollmentWeight) ≤ 2×10²⁸ and elapsed×rewardRate ≤ 10²⁴. Use Math.mulDiv once for cumulative entitlement. Track cumulative claimed and frozen entitlement for withdrawn positions. Register input positions only after exact receipt validation; update payout accounting before external transfers.
@@ -380,7 +391,7 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 - EnrollmentOpen (1): repeat admin start reverts AlreadyFunded; eligible new stake succeeds only if unpaused, including immediately after funding; claim reverts NoReward; withdraw reverts StillLocked with a position or NoPosition without; authorized pause/unpause according to flag.
 - RewardsActive (2): new stake EnrollmentClosed; claim if accrued unpaid, otherwise NoReward; withdraw if mature; pause/unpause EnrollmentClosed.
 - Ended (3): claim historical unpaid rewards or NoReward; withdraw any remaining principal or NoPosition; no new stakes or administration changes. Test all four states against all six write actions. AlreadyFunded and AlreadyStaked apply in all relevant states; compound-error tests establish the exact Required Errors order, including Unauthorized before campaign validation.
-- Test pause/unpause from nonadmin and repeated calls in a valid window. Pause only prevents new stakes. Pause may remain true after rewardStart; claims and mature withdrawals remain available. At a single timestamp compare pause→stake (rejected) and stake→pause (stake remains).
+- Test initial `paused() == false`, nonadmin pause/unpause (`Unauthorized`), admin calls before funding (`NotFunded`), and admin calls at/after rewardStart (`EnrollmentClosed`) in both pause states. In a funded open window, pause sets the flag true and repeated pause reverts `Pausable.EnforcedPause.selector`; unpause sets it false and repeated unpause reverts `Pausable.ExpectedPause.selector`. A fresh eligible stake during pause reverts `Pausable.EnforcedPause.selector`, including with an invalid amount or tier; duplicate registration and a closed enrollment window still take precedence. Assert no flag change or event on failed calls. Pause may remain true after rewardStart; claims and mature withdrawals remain available. At a single timestamp compare pause→stake (rejected) and stake→pause (stake remains).
 - Deploy a helper contract holding STK. An EOA calls the helper to approve and stake from the helper's own balance, then claim and withdraw at valid times. Verify the position and events use the helper address and the helper receives RWD and STK; the initiating EOA has no position or payout.
 - Use a separate helper contract as the fixed admin in another pool. Through its external forwarding methods, fund, pause/unpause and stake as a normal participant; verify registration, payout and permanent participation under the same rules. Exercise authorized actions via the helper and unauthorized direct calls by an EOA. Assert identical eligibility and accounting rules for direct individual-wallet and contract-account participation; no position, payout or administrative authority is attributed to the initiating EOA on behalf of the helper.
 
@@ -400,7 +411,7 @@ Use this section as the authoritative acceptance checklist. Assert exact error s
 
 ### T07 — Observability and accounting invariants
 
-- Verify all 17 read interfaces across initial, funded, enrolled, claimed, matured but not withdrawn, withdrawn and ended states. Check all five positionOf fields for each case, including an unregistered address, a claimant (no position changes), and a withdrawn position (zero principal/weight, permanent participation, historical multiplier and maturity intact); check public tierConfig and earned independently, as well as status and pause flag. Assert all six business events once per success, exact indexed fields and all arguments; failed transactions retain no business logs. Withdrawn.weight reports the removed active position weight; withdrawal emits no RewardClaimed.
+- Verify all 17 read interfaces across initial, funded, enrolled, claimed, matured but not withdrawn, withdrawn and ended states. Check all five positionOf fields for each case, including an unregistered address, a claimant (no position changes), and a withdrawn position (zero principal/weight, permanent participation, historical multiplier and maturity intact); check public tierConfig and earned independently, as well as status and pause flag. Assert all six business events once per success, exact indexed fields and all arguments; for inherited `Paused`/`Unpaused`, assert one topic (the event signature) and ABI-encoded administrator address in event data, including a contract administrator. No duplicate manual pause events. Failed transactions retain no business logs. Withdrawn.weight reports the removed active position weight; withdrawal emits no RewardClaimed.
 - Maintain the expected original registered position weight for each test participant in the test harness. Check total enrollment weight increases only at successful registration and is fixed after enrollment; total active weight changes with stake/withdrawal and equals the sum of current active position weights.
 
 ```text
@@ -445,6 +456,7 @@ There is no campaign cancellation, renewal, supplementary funding or recovery fu
 ## References
 
 - [Product design (中文)](staking产品设计.md)
+- [OpenZeppelin Pausable v5.1.0](https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.1.0/contracts/utils/Pausable.sol) — pause flag, inherited errors and events.
 - [OpenZeppelin ReentrancyGuard v5.1.0](https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.1.0/contracts/utils/ReentrancyGuard.sol) — inherited guard selector and ordering.
 - [Synthetix SIP-68](https://github.com/Synthetixio/SIPs/blob/master/content/sips/sip-68.md) — configurable reward-duration model.
 - [Credefi ProfitShare](https://www.credefi.io/news/how-to-calculate-your-earnings-in-credefis-profitshare-pool) — time-weighted reward allocation.
