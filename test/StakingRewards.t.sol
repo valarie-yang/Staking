@@ -371,20 +371,28 @@ contract StakingRewardsTest is Test {
         _rejectEitherAsset(address(new WrongSupplyToken(admin)));
     }
 
+    // An external read or ABI decoding failure can revert with no error data.
+    function _rejectUnreadableAsset(address asset) private {
+        vm.expectRevert();
+        this.deployPool(asset, address(rwd), admin);
+        vm.expectRevert();
+        this.deployPool(address(stk), asset, admin);
+    }
+
     function test_RejectsMissingMetadataOnEitherAsset() public {
-        _rejectEitherAsset(address(new NoMetadataToken()));
+        _rejectUnreadableAsset(address(new NoMetadataToken()));
     }
 
     function test_RejectsRevertingDecimalsOnEitherAsset() public {
-        _rejectEitherAsset(address(new RevertingMetadataToken(admin)));
+        _rejectUnreadableAsset(address(new RevertingMetadataToken(admin)));
     }
 
     function test_RejectsMalformedDecimalsOnEitherAsset() public {
-        _rejectEitherAsset(address(new MalformedMetadataToken()));
+        _rejectUnreadableAsset(address(new MalformedMetadataToken()));
     }
 
     function test_RejectsMalformedSupplyOnEitherAsset() public {
-        _rejectEitherAsset(address(new MalformedSupplyToken(admin)));
+        _rejectUnreadableAsset(address(new MalformedSupplyToken(admin)));
     }
 
     // T02: funding and exact campaign boundaries.

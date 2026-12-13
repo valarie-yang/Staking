@@ -4,14 +4,15 @@
 
 | Version | Date | Changes |
 |---|---|---|
-| **V1.3** | 2026-12-10 | Reused OpenZeppelin Pausable; aligned inherited getters, errors, events and acceptance criteria without changing campaign rules. |
+| **V1.3.1** | 2026-12-13 | Distinguish failed token reads from configuration mismatches in constructor tests. |
+| V1.3 | 2026-12-10 | Reused OpenZeppelin Pausable; aligned inherited getters, errors, events and acceptance criteria without changing campaign rules. |
 | V1.2 | 2026-12-08 | Clarified participation and administration; added public tier configuration and security tests; consolidated verification; simplified lifecycle and grouped position queries. |
 | V1.1 | 2026-12-07 | Refined withdrawal entitlement and boundary rules; separated product design from the technical specification; aligned the 30-day lock examples. |
 | V1 | 2026-12-01 | Defined the single-campaign, dual-token staking model, annual reward budget and core protocol specification. |
 
 A single-campaign ERC-20 staking protocol with time-locked principal, tier-weighted rewards, and a pre-funded annual reward budget.
 
-**Status:** Protocol specification; contract implementation and verification are pending.
+**Status:** The specification and Foundry tests are available. Running the suite requires the staking implementation and local dependencies.
 
 **Scope:** ERC-20 custody, time-dependent reward accounting and explicitly defined acceptance invariants. No contract build, test execution or deployment result is claimed.
 
@@ -302,7 +303,8 @@ The first four events are protocol-specific. `Paused` and `Unpaused` are inherit
 
 **Constructor**
 
-- InvalidConfiguration()
+- `InvalidConfiguration()` for invalid addresses, missing contract code or a decoded value that does not match the required precision or supply.
+- Missing functions, reverted calls and ABI decoding failures must prevent deployment. No specific error data is required for those failures.
 
 **tierConfig**
 
@@ -355,7 +357,7 @@ Token transfer failures propagate through the token/SafeERC20. ReceiptMismatch i
 ## Implementation Constraints
 
 - Solidity ^0.8.28; OpenZeppelin Contracts v5.1.0.
-- Use IERC20, IERC20Metadata, SafeERC20, Pausable, ReentrancyGuard and Math.mulDiv. Invalid or unreadable token metadata must map to InvalidConfiguration, including malformed return data; validate using the declared token assumptions. Preserve address and uint8 getter ABI even if internal variables use token interfaces or enums.
+- Use IERC20, IERC20Metadata, SafeERC20, Pausable, ReentrancyGuard and Math.mulDiv. Read decimals and total supply from both tokens. Direct interface calls may propagate external call or ABI decoding failures. Preserve address and uint8 getter ABI even if internal variables use token interfaces or enums.
 - Participant positions, event identities and payouts are attributed to the direct caller (msg.sender). Eligibility and authorization depend on the caller's role and position, not the transaction origin (tx.origin) or account code size. This keeps contract accounts and individual wallets interoperable without granting additional privileges.
 - Preserve exact pause validation precedence: in `stake`, call `_requireNotPaused()` after the funding, duplicate-registration and enrollment-window checks and before amount/tier checks. In `pause` and `unpause`, apply `nonReentrant` first, then administrator authorization, funding and enrollment-window checks, followed by `_pause()` or `_unpause()` respectively. The inherited helpers validate the pause flag, update it and emit the standard event. Do not apply pause modifiers to `start`, `claim` or `withdraw`.
 - Validate permissions and conditions before committing economic changes; maintain consistent accounting around external transfers.
@@ -365,12 +367,13 @@ Token transfer failures propagate through the token/SafeERC20. ReceiptMismatch i
 
 ## Testing Requirements
 
-Use this section as the authoritative acceptance checklist. Assert exact error selectors, actual token balances, state changes and event arguments. The requirements are pending implementation and execution.
+Use this section as the authoritative acceptance checklist. Assert exact selectors for specified errors. For unreadable token data under T01, assert deployment failure for each asset independently. Check actual token balances, state changes and event arguments.
 
 ### T01 — Asset fixtures and deployment
 
 - Deploy independent test-only STK and RWD, each with 18 decimals and 10²⁴ smallest units minted once to a nonzero recipient. Verify supply, decimals, initial balance, ordinary transfer, approve, transferFrom and consumption of finite allowance. Reject a zero recipient and verify that further minting is unavailable.
-- Constructor rejects zero/equal token addresses, missing contract code, invalid or unreadable metadata, precision or supply mismatch, and zero admin with InvalidConfiguration(). Verify stakingToken(), rewardToken(), admin() and initial zero values, Unfunded status and unpaused flag.
+- Require `InvalidConfiguration()` for zero or identical token addresses, missing token code, zero admin, incorrect precision and incorrect supply. Verify stakingToken(), rewardToken(), admin() and initial zero values, Unfunded status and unpaused flag.
+- Test missing token methods, a reverting decimals call, a truncated decimals result and a truncated supply result. For each fixture, require deployment to revert once with invalid STK and once with invalid RWD. Accept empty revert data.
 
 ### T02 — Funding and campaign time
 
@@ -434,11 +437,12 @@ Staking/
 ├── src/
 │   └── StakingRewards.sol
 ├── test/
-│   └── StakingRewards.t.sol
+│   ├── StakingRewards.t.sol
+│   └── StakingRewardsFlow.t.sol
 └── foundry.toml (pending)
 ```
 
-The source and single test file are initialized as empty files. Test asset fixtures and failure mocks belong in that same test file; no implementation, test pass or deployment is claimed. Foundry configuration and dependencies must be supplied before compilation. The intended verification commands are:
+StakingRewards.t.sol contains the fixtures and protocol tests. StakingRewardsFlow.t.sol follows withdrawal through a later reward claim. With the implementation, Foundry configuration and dependencies in place, run the following commands.
 
 ```bash
 forge build
