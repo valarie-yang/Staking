@@ -67,7 +67,8 @@ contract FaultToken is FixedSupplyToken {
         ReturnFalse,
         RevertTransfer,
         ShortReceipt,
-        MoveThenFalse
+        MoveThenFalse,
+        DecreasingReceipt
     }
     error DeliberateFailure();
     Mode private _incoming;
@@ -101,6 +102,11 @@ contract FaultToken is FixedSupplyToken {
     }
 
     function transferFrom(address from, address to, uint256 amount) public override returns (bool) {
+        if (_incoming == Mode.DecreasingReceipt) {
+            // Test fixture: model an anomalous fall in the recipient balance.
+            _burn(to, 1);
+            return true;
+        }
         if (_incoming == Mode.ReturnFalse) return false;
         if (_incoming == Mode.RevertTransfer) revert DeliberateFailure();
         if (_incoming == Mode.ShortReceipt) amount -= 1;
@@ -510,6 +516,7 @@ contract StakingRewardsTest is Test {
         _assertClosedForFreshStake();
         assertEq(staking.status(), 2);
         assertEq(staking.earned(alice), RATE);
+        assertEq(staking.earned(bob), 0);
         vm.warp(end - 1);
         _assertClosedForFreshStake();
         assertEq(staking.status(), 2);
@@ -521,14 +528,28 @@ contract StakingRewardsTest is Test {
         _assertClosedForFreshStake();
         assertEq(staking.status(), 3);
         assertEq(staking.earned(alice), BUDGET);
+        _assertPosition(alice, true, STAKE, W_BOB, 20_000, end);
+        _assertAccounting(STAKE, W_BOB, W_BOB);
         vm.warp(end + 1);
         _assertClosedForFreshStake();
         assertEq(staking.status(), 3);
         assertEq(staking.earned(alice), BUDGET);
+        _assertPosition(alice, true, STAKE, W_BOB, 20_000, end);
+        _assertAccounting(STAKE, W_BOB, W_BOB);
+        vm.warp(end + 30 days);
+        assertEq(rwd.balanceOf(alice), 0);
+        assertEq(staking.earned(alice), BUDGET);
+        _claimWithLog(alice, BUDGET);
+        assertEq(rwd.balanceOf(alice), BUDGET);
+        assertEq(staking.totalPaid(), BUDGET);
+        assertEq(staking.earned(alice), 0);
+        _assertPosition(alice, true, STAKE, W_BOB, 20_000, end);
+        _assertAccounting(STAKE, W_BOB, W_BOB);
         vm.prank(alice);
         staking.withdraw();
         assertEq(stk.balanceOf(alice), STAKE);
-        assertEq(staking.earned(alice), BUDGET);
+        _assertPosition(alice, true, 0, 0, 20_000, end);
+        _assertAccounting(0, 0, W_BOB);
     }
 
     // T03 and T04: tier configuration, identity, and enrollment pause behavior.
@@ -565,20 +586,22 @@ contract StakingRewardsTest is Test {
             uint256 amount = 1e18 + (tier % 2);
             uint256 unlock = staking.rewardStart() + locks[tier];
             uint256 weight = amount * bp[tier];
-            _prepareStake(staking, stk, user, amount);
+            _prepareStake(staking, stk, user, STAKE);
             vm.expectEmit(true, false, false, true, address(staking), 1);
             emit Staked(user, amount, tier, weight, unlock);
             vm.prank(user);
             staking.stake(amount, tier);
             _assertPosition(user, true, amount, weight, bp[tier], unlock);
-            assertEq(stk.balanceOf(user), 0);
-            assertEq(stk.allowance(user, address(staking)), 0);
+            assertEq(stk.balanceOf(user), STAKE - amount);
+            assertEq(stk.allowance(user, address(staking)), STAKE - amount);
             sumWeight += weight;
         }
         assertEq(staking.totalWeight(), sumWeight);
         assertEq(staking.enrollmentWeight(), sumWeight);
         assertEq(staking.totalPrincipal(), 4e18 + 2);
         assertEq(stk.balanceOf(address(staking)), 4e18 + 2);
+        uint256 remaining = 4e18 + 2;
+        uint256 active = sumWeight;
         for (uint8 tier; tier < 4; ++tier) {
             address user = address(uint160(0x1000 + uint256(tier)));
             uint256 unlock = staking.rewardStart() + locks[tier];
@@ -586,10 +609,19 @@ contract StakingRewardsTest is Test {
             vm.expectRevert(StakingRewards.StillLocked.selector);
             vm.prank(user);
             staking.withdraw();
+            assertEq(staking.totalPrincipal(), remaining);
+            assertEq(staking.totalWeight(), active);
             vm.warp(unlock);
             vm.prank(user);
             staking.withdraw();
             _assertPosition(user, true, 0, 0, bp[tier], unlock);
+            uint256 removed = 1e18 + (tier % 2);
+            remaining -= removed;
+            active -= removed * bp[tier];
+            assertEq(staking.totalPrincipal(), remaining);
+            assertEq(staking.totalWeight(), active);
+            assertEq(staking.enrollmentWeight(), sumWeight);
+            assertEq(stk.balanceOf(user), STAKE);
         }
         assertEq(staking.totalPrincipal(), 0);
         assertEq(staking.totalWeight(), 0);
@@ -598,6 +630,19 @@ contract StakingRewardsTest is Test {
 
     function test_InvalidAmountAndTierBeforeTransfers() public {
         _fund(staking, rwd, BUDGET);
+        _prepareStake(staking, stk, alice, STAKE);
+        uint256[2] memory below = [uint256(0), 1e18 - 1];
+        for (uint256 i; i < below.length; ++i) {
+            _rejectAction(
+                alice, abi.encodeCall(StakingRewards.stake, (below[i], 0)), StakingRewards.InvalidAmount.selector
+            );
+            _assertPosition(alice, false, 0, 0, 0, 0);
+            assertEq(stk.balanceOf(alice), STAKE);
+            assertEq(stk.allowance(alice, address(staking)), STAKE);
+            assertEq(stk.balanceOf(address(staking)), 0);
+            _assertAccounting(0, 0, 0);
+        }
+        // Amount validation precedes tier validation.
         vm.expectRevert(StakingRewards.InvalidAmount.selector);
         vm.prank(alice);
         staking.stake(1e18 - 1, 4);
@@ -850,6 +895,8 @@ contract StakingRewardsTest is Test {
         staking.claim();
         assertEq(staking.earned(alice), 0);
         assertEq(rwd.balanceOf(alice), 11e18 + pending);
+        assertEq(staking.totalPaid(), 11e18 + pending);
+        assertEq(staking.earned(bob), (uint256(5184e18) * 20 / 31) + 20e18);
         _assertAccounting(STAKE, W_BOB, W_ALICE + W_BOB);
     }
 
@@ -933,6 +980,8 @@ contract StakingRewardsTest is Test {
         rwd.transfer(address(staking), 13e18);
         stk.transfer(address(staking), 7e18);
         vm.stopPrank();
+        _assertPosition(admin, false, 0, 0, 0, 0);
+        assertEq(staking.earned(admin), 0);
         assertEq(staking.fundedBudget(), 0);
         assertEq(staking.totalPrincipal(), 0);
         _fund(staking, rwd, BUDGET);
@@ -944,6 +993,8 @@ contract StakingRewardsTest is Test {
         rwd.transfer(address(staking), 2e18);
         stk.transfer(address(staking), 2e18);
         vm.stopPrank();
+        _assertPosition(admin, false, 0, 0, 0, 0);
+        assertEq(staking.earned(admin), 0);
         assertEq(staking.fundedBudget(), BUDGET);
         assertEq(staking.rewardRate(), RATE);
         assertEq(staking.earned(alice), RATE);
@@ -955,6 +1006,8 @@ contract StakingRewardsTest is Test {
         rwd.transfer(address(staking), 1e18);
         stk.transfer(address(staking), 1e18);
         vm.stopPrank();
+        _assertPosition(admin, false, 0, 0, 0, 0);
+        assertEq(staking.earned(admin), 0);
         assertEq(staking.fundedBudget(), BUDGET);
         _assertAccounting(STAKE, W_ALICE, W_ALICE);
         assertEq(stk.balanceOf(address(staking)), STAKE + 10e18);
@@ -1021,6 +1074,17 @@ contract StakingRewardsTest is Test {
         assertEq(pool.totalPrincipal(), 0);
         assertEq(pool.totalWeight(), 0);
         assertEq(pool.enrollmentWeight(), 0);
+
+        // The same user can retry with the original allowance once receipts are exact.
+        token.setModes(FaultToken.Mode.Normal, FaultToken.Mode.Normal);
+        vm.prank(alice);
+        pool.stake(STAKE, 0);
+        (bool joined, uint256 principal, uint256 weight,,) = pool.positionOf(alice);
+        assertTrue(joined);
+        assertEq(principal, STAKE);
+        assertEq(weight, STAKE * 11_000);
+        assertEq(token.balanceOf(address(pool)), STAKE);
+        assertEq(token.allowance(alice, address(pool)), 0);
     }
 
     function test_FailedRwdClaimRollsBackAndDoesNotBlockStkWithdrawal() public {
@@ -1269,10 +1333,18 @@ contract StakingRewardsTest is Test {
         _rejectAction(admin, abi.encodeCall(StakingRewards.start, (0)), StakingRewards.AlreadyFunded.selector);
         _rejectAction(alice, abi.encodeCall(StakingRewards.claim, ()), StakingRewards.NoReward.selector);
         _rejectAction(alice, abi.encodeCall(StakingRewards.withdraw, ()), StakingRewards.NoPosition.selector);
+        _rejectAction(bob, abi.encodeCall(StakingRewards.pause, ()), StakingRewards.Unauthorized.selector);
+        _rejectAction(bob, abi.encodeCall(StakingRewards.unpause, ()), StakingRewards.Unauthorized.selector);
         uint256 beforeStake = vm.snapshotState();
         vm.prank(admin);
         staking.pause();
         _rejectAction(alice, abi.encodeCall(StakingRewards.stake, (STAKE, 0)), Pausable.EnforcedPause.selector);
+        _rejectAction(bob, abi.encodeCall(StakingRewards.pause, ()), StakingRewards.Unauthorized.selector);
+        _rejectAction(bob, abi.encodeCall(StakingRewards.unpause, ()), StakingRewards.Unauthorized.selector);
+        _rejectAction(alice, abi.encodeCall(StakingRewards.stake, (0, 0)), Pausable.EnforcedPause.selector);
+        _rejectAction(alice, abi.encodeCall(StakingRewards.stake, (STAKE, 255)), Pausable.EnforcedPause.selector);
+        assertEq(stk.balanceOf(alice), STAKE);
+        assertEq(stk.allowance(alice, address(staking)), STAKE);
         _assertPosition(alice, false, 0, 0, 0, 0);
         assertTrue(staking.paused());
         vm.prank(admin);
@@ -1341,15 +1413,17 @@ contract StakingRewardsTest is Test {
     }
 
     function _rejectAction(address caller, bytes memory payload, bytes4 reason) private {
+        bool beforePause = staking.paused();
         vm.recordLogs();
         vm.prank(caller);
         (bool ok, bytes memory data) = address(staking).call(payload);
         assertFalse(ok);
+        assertEq(staking.paused(), beforePause);
         assertEq(data, abi.encodeWithSelector(reason));
         assertEq(vm.getRecordedLogs().length, 0);
     }
 
-    function test_NormalBudgetThreeEqualParticipantsRoundDownOneSecond() public {
+    function test_NormalBudgetThreeEqualParticipantsRoundDownThenRecover() public {
         address carol = makeAddr("carol");
         _fund(staking, rwd, BUDGET);
         _stake(alice, STAKE, 0);
@@ -1359,6 +1433,13 @@ contract StakingRewardsTest is Test {
         assertEq(staking.earned(alice), 666_666_666_666_666);
         assertEq(staking.earned(bob), 666_666_666_666_666);
         assertEq(staking.earned(carol), 666_666_666_666_666);
+        uint256 sum = staking.earned(alice) + staking.earned(bob) + staking.earned(carol);
+        assertEq(RATE - sum, 2);
+        vm.warp(staking.rewardStart() + 3);
+        assertEq(staking.earned(alice), 2e15);
+        assertEq(staking.earned(bob), 2e15);
+        assertEq(staking.earned(carol), 2e15);
+        assertEq(staking.earned(alice) + staking.earned(bob) + staking.earned(carol), 6e15);
     }
 
     function test_ClaimFrequencyPreservesCumulativeRounding() public {
@@ -1774,6 +1855,7 @@ contract StakingRewardsTest is Test {
         for (uint256 i; i < entries.length; ++i) {
             if (entries[i].emitter != address(pool)) continue;
             ++count;
+            assertEq(entries[i].topics.length, 2);
             assertEq(entries[i].topics[0], signature);
         }
         assertEq(count, 1);
@@ -1807,7 +1889,7 @@ contract StakingRewardsTest is Test {
         assertEq(entries[0].emitter, address(pool));
         assertEq(entries[0].topics.length, 1);
         assertEq(entries[0].topics[0], keccak256(bytes(signature)));
-        assertEq(abi.decode(entries[0].data, (address)), account);
+        assertEq(entries[0].data, abi.encode(account));
     }
 
     function _assertAccounting(uint256 principal, uint256 activeWeight, uint256 originalWeight) private view {
@@ -1821,5 +1903,67 @@ contract StakingRewardsTest is Test {
         assertGe(stk.balanceOf(address(staking)), principal);
         assertLe(staking.totalPaid() + staking.earned(alice) + staking.earned(bob), staking.fundedBudget());
         assertGe(rwd.balanceOf(address(staking)), staking.fundedBudget() - staking.totalPaid());
+    }
+
+    function test_Claim_TwoUsers() public {
+        _startAndStakeTwo();
+        vm.warp(staking.rewardStart() + 15_500);
+        _claimWithLog(alice, 11e18);
+        assertEq(staking.totalPaid(), 11e18);
+        assertEq(rwd.balanceOf(alice), 11e18);
+        assertEq(staking.earned(alice), 0);
+        assertEq(rwd.balanceOf(bob), 0);
+        assertEq(staking.earned(bob), 20e18);
+        _claimWithLog(bob, 20e18);
+        assertEq(rwd.balanceOf(bob), 20e18);
+        assertEq(staking.earned(bob), 0);
+        assertEq(staking.totalPaid(), 31e18);
+        _assertAccounting(2 * STAKE, W_ALICE + W_BOB, W_ALICE + W_BOB);
+    }
+
+    function test_Start_RejectDecreasingReceipt() public {
+        FaultToken token = new FaultToken(admin);
+        StakingRewards pool = new StakingRewards(address(stk), address(token), admin);
+        vm.startPrank(admin);
+        token.transfer(address(pool), 1);
+        token.approve(address(pool), BUDGET);
+        vm.stopPrank();
+        token.setModes(FaultToken.Mode.DecreasingReceipt, FaultToken.Mode.Normal);
+        _assertRollback(
+            pool,
+            stk,
+            token,
+            admin,
+            abi.encodeCall(StakingRewards.start, (BUDGET)),
+            abi.encodeWithSelector(StakingRewards.ReceiptMismatch.selector)
+        );
+        token.setModes(FaultToken.Mode.Normal, FaultToken.Mode.Normal);
+        vm.prank(admin);
+        pool.start(BUDGET);
+        assertEq(pool.fundedBudget(), BUDGET);
+        assertEq(token.balanceOf(address(pool)), BUDGET + 1);
+    }
+
+    function test_Stake_RejectDecreasingReceipt() public {
+        FaultToken token = new FaultToken(admin);
+        StakingRewards pool = new StakingRewards(address(token), address(rwd), admin);
+        _fund(pool, rwd, BUDGET);
+        vm.prank(admin);
+        token.transfer(address(pool), 1);
+        _prepareStake(pool, token, alice, STAKE);
+        token.setModes(FaultToken.Mode.DecreasingReceipt, FaultToken.Mode.Normal);
+        _assertRollback(
+            pool,
+            token,
+            rwd,
+            alice,
+            abi.encodeCall(StakingRewards.stake, (STAKE, 0)),
+            abi.encodeWithSelector(StakingRewards.ReceiptMismatch.selector)
+        );
+        token.setModes(FaultToken.Mode.Normal, FaultToken.Mode.Normal);
+        vm.prank(alice);
+        pool.stake(STAKE, 0);
+        assertEq(pool.totalPrincipal(), STAKE);
+        assertEq(token.balanceOf(address(pool)), STAKE + 1);
     }
 }
